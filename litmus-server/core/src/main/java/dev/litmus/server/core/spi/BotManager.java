@@ -53,7 +53,8 @@ public interface BotManager {
     /**
      * Publishes a loaded chunk section into {@code ring} (or returns an {@code EMPTY} descriptor
      * without consuming a ring slot when the section contains only air). Returns {@code null} if
-     * the chunk/section is not loaded.
+     * the chunk/section is not loaded or no slot is available. The session retries visible
+     * sections on a later tick; only successful descriptors remain marked as sent.
      */
     default ShmSectionEntry publishChunkSectionToShm(
             ShmSectionRing ring,

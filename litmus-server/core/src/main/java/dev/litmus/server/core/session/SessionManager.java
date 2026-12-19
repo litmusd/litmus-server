@@ -299,7 +299,9 @@ public final class SessionManager {
         List<BotEventBatch> eventBatches = botManager.drainEvents(serverTick);
         List<BlockDeltaBatch> deltaBatches = botManager.drainBlockDeltas(serverTick);
 
-        // Apply block deltas in-place to persistent SHM slots for zero-copy readers
+        // A previously advertised all-air section has no slot to patch. Reconsider
+        // it once per section, not once per voxel, through normal bounded streaming.
+        var unmappedChanges = new HashSet<ChunkSectionKey>();
         if (shmRing != null && !deltaBatches.isEmpty()) {
             for (BlockDeltaBatch deltas : deltaBatches) {
                 Integer dimId = dimensionIds.get(deltas.getDimension());
@@ -308,13 +310,11 @@ public final class SessionManager {
                 }
                 for (int i = 0; i < deltas.getDeltasCount(); i++) {
                     var delta = deltas.getDeltas(i);
-                    shmRing.patchBlock(
-                            dimId,
-                            delta.getX(),
-                            delta.getY(),
-                            delta.getZ(),
-                            delta.getStateId(),
-                            delta.getSemanticMask());
+                    if (!shmRing.patchBlock(dimId, delta.getX(), delta.getY(), delta.getZ(),
+                            delta.getStateId(), delta.getSemanticMask())) {
+                        unmappedChanges.add(new ChunkSectionKey(deltas.getDimension(),
+                                delta.getX() >> 4, delta.getY() >> 4, delta.getZ() >> 4));
+                    }
                 }
             }
         }
@@ -322,6 +322,11 @@ public final class SessionManager {
         for (ClientSession session : sessions.values()) {
             if (!session.isOpen() || !session.isAuthenticated()) {
                 continue;
+            }
+            boolean useShm = session.supportsShm() && shmRing != null;
+            // The sent cache outlives individual subscriptions and changes of radius.
+            if (useShm) {
+                unmappedChanges.forEach(session::evictSection);
             }
             Map<Integer, ObservationProfile> subs = session.subscriptions();
             if (subs.isEmpty()) {
@@ -352,7 +357,7 @@ public final class SessionManager {
 
             // 3. Lazy deduplicated chunk section streaming (bounded per tick for non-empty sections)
             int extracted = 0;
-            boolean useShm = session.supportsShm() && shmRing != null;
+            var retryNextTick = new HashSet<ChunkSectionKey>();
             for (ObservationProfile profile : subs.values()) {
                 if (extracted >= config.maxChunkExtractionsPerTick()) {
                     break;
@@ -389,13 +394,18 @@ public final class SessionManager {
                             } else {
                                 entry = botManager.publishChunkSectionToShm(
                                         shmRing, dimId, key, profile.getIncludeLight());
-                                if (entry != null && (entry.getFlags() & ShmSectionRing.FLAG_EMPTY) == 0) {
+                                if (entry == null) {
+                                    // Charge the failed attempt and keep the reservation until
+                                    // all overlapping bot profiles have been visited.
+                                    extracted++;
+                                    retryNextTick.add(key);
+                                    continue;
+                                }
+                                if ((entry.getFlags() & ShmSectionRing.FLAG_EMPTY) == 0) {
                                     extracted++;
                                 }
                             }
-                            if (entry != null) {
-                                shmBatch.addSections(entry);
-                            }
+                            shmBatch.addSections(entry);
                         }
                     }
                     if (shmBatch.getSectionsCount() > 0) {
@@ -420,6 +430,8 @@ public final class SessionManager {
                     }
                 }
             }
+
+            retryNextTick.forEach(session::evictSection);
 
             // 4. Per-tick bot state (coalesced under backpressure)
             for (ObservationProfile profile : subs.values()) {

@@ -10,6 +10,7 @@ import dev.litmus.server.core.spi.ChunkSectionKey;
 import dev.litmus.server.core.spi.ServerAdapter;
 import dev.litmus.server.protocol.v1.AuthRequest;
 import dev.litmus.server.protocol.v1.AuthResponse;
+import dev.litmus.server.protocol.v1.BlockDelta;
 import dev.litmus.server.protocol.v1.BlockDeltaBatch;
 import dev.litmus.server.protocol.v1.BotActionFrame;
 import dev.litmus.server.protocol.v1.BotDespawnRequest;
@@ -36,8 +37,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -247,6 +250,8 @@ class SessionManagerTest {
         Path shmPath = tempDir.resolve("session-ring.shm");
         try (ShmSectionRing ring = new ShmSectionRing(shmPath, 8, true)) {
             FakeBotManager botManager = new FakeBotManager();
+            botManager.populated.add(section(0, 1, 0));
+            botManager.populated.add(section(0, 3, 0));
             botManager.sections = List.of(
                     new ChunkSectionKey("minecraft:overworld", 0, 0, 0),   // empty
                     new ChunkSectionKey("minecraft:overworld", 0, 1, 0),   // non-empty
@@ -315,6 +320,129 @@ class SessionManagerTest {
                     .toList();
             assertEquals(1, reloaded.size());
             assertEquals(4, ShmSectionBatch.parseFrom(reloaded.get(0).payload()).getSectionsCount());
+        }
+    }
+
+    private static ChunkSectionKey section(int x, int y, int z) {
+        return new ChunkSectionKey("minecraft:overworld", x, y, z);
+    }
+
+    private static BlockDelta stone(int x, int y, int z) {
+        return BlockDelta.newBuilder().setX(x).setY(y).setZ(z).setStateId(1).setSemanticMask(1).build();
+    }
+
+    private static final class Streaming {
+        final FakeBotManager bots = new FakeBotManager();
+        final RecordingSink sink = new RecordingSink();
+        final SessionManager manager;
+        final ClientSession session;
+        long tick;
+
+        Streaming(ShmSectionRing ring, int budget) {
+            var config = new LitmusServerConfig(ring.path().resolveSibling("litmus.sock"),
+                    "test-token", 5000L, 64, budget, 64, ring.path(), ring.slotCount());
+            manager = new SessionManager(config, new AuthPolicy("test-token"), new FakeServerAdapter(), bots, ring);
+            session = manager.openSession(sink);
+            manager.onFrameReceived(session, Frame.request(MessageType.AUTH_REQ, 1L, AuthRequest.newBuilder()
+                    .setProtocolVersion(Frame.PROTOCOL_VERSION).setToken("test-token").setSupportsShm(true)
+                    .build().toByteArray()));
+            bots.spawnCount.set(2);
+            session.setSubscription(1, ClientSession.defaultProfile(1));
+            session.setSubscription(2, ClientSession.defaultProfile(2));
+        }
+
+        List<ShmSectionEntry> step(BlockDelta... changes) throws Exception {
+            sink.sent.clear();
+            bots.attempts.clear();
+            bots.deltas = List.of(changes);
+            manager.onServerTickEnd(++tick);
+            List<ShmSectionEntry> entries = new ArrayList<>();
+            int observed = 0;
+            for (Frame frame : sink.sent) {
+                if (frame.type() == MessageType.BOT_TICK_STATE) observed++;
+                if (frame.type() == MessageType.SHM_SECTION_BATCH) {
+                    assertEquals(0, observed, "mapping must precede both bots' states");
+                    entries.addAll(ShmSectionBatch.parseFrom(frame.payload()).getSectionsList());
+                }
+            }
+            assertEquals(session.subscriptions().size(), observed);
+            return entries;
+        }
+    }
+
+    @Test
+    void republishesOnlyChangedEmptySectionsWithinBudget(@TempDir Path dir) throws Exception {
+        try (var ring = new ShmSectionRing(dir.resolve("sections"), 4, true)) {
+            var stream = new Streaming(ring, 2);
+            var low = section(-2, 3, -1);
+            var middle = section(-2, 4, -1);
+            var high = section(-2, 5, -1);
+            stream.bots.sections = List.of(low, middle, high, section(-2, 6, -1));
+            assertEquals(4, stream.step().size());
+            assertEquals(0, ring.activeSlotCount());
+            stream.bots.populated.addAll(List.of(low, middle, high));
+            var entries = stream.step(stone(-17, 63, -1), stone(-17, 64, -1),
+                    stone(-18, 79, -1), stone(-17, 80, -1));
+            assertEquals(List.of(3, 4), entries.stream().map(ShmSectionEntry::getSectionY).toList());
+            assertEquals(List.of(low, middle), stream.bots.attempts);
+            assertEquals(5, stream.step().get(0).getSectionY());
+            assertEquals(List.of(high), stream.bots.attempts);
+            assertEquals(3, ring.activeSlotCount());
+            var original = ring.getActiveSlot(0, -2, 4, -1);
+            // The fake publishes a single stone at local (0,0,0). Removing its
+            // last block should not discard or replace the existing mapping.
+            stream.bots.populated.remove(middle);
+            var air = BlockDelta.newBuilder().setX(-32).setY(64).setZ(-16).build();
+            assertTrue(stream.step(air).isEmpty());
+            stream.bots.populated.add(middle);
+            assertTrue(stream.step(stone(-32, 64, -16)).isEmpty());
+            assertEquals(original, ring.getActiveSlot(0, -2, 4, -1));
+            assertTrue(stream.bots.attempts.isEmpty());
+        }
+    }
+
+    @Test
+    void remembersInvalidationOutsideRadiusAndWithoutSubscribers(@TempDir Path dir) throws Exception {
+        try (var ring = new ShmSectionRing(dir.resolve("sections"), 2, true)) {
+            var stream = new Streaming(ring, 2);
+            var key = section(0, 4, 0);
+            stream.bots.sections = List.of(key);
+            assertEquals(ShmSectionRing.FLAG_EMPTY, stream.step().get(0).getFlags());
+            stream.session.removeSubscription(1);
+            stream.session.removeSubscription(2);
+            stream.bots.populated.add(key);
+            assertTrue(stream.step(stone(1, 64, 1)).isEmpty());
+            stream.session.setSubscription(1, ClientSession.defaultProfile(1));
+            stream.bots.sections = List.of();
+            assertTrue(stream.step().isEmpty());
+            assertEquals(0, ring.activeSlotCount());
+            stream.bots.sections = List.of(key);
+            assertEquals(0, stream.step().get(0).getSlotIndex());
+            assertTrue(stream.step().isEmpty());
+        }
+    }
+
+    @Test
+    void retriesOneFailedAllocationPerSectionAfterGracePeriod(@TempDir Path dir) throws Exception {
+        try (var ring = new ShmSectionRing(dir.resolve("sections"), 1, true, 2)) {
+            var stream = new Streaming(ring, 2);
+            var first = section(0, 4, 0);
+            var second = section(1, 4, 0);
+            stream.bots.sections = List.of(first, second);
+            stream.bots.populated.add(first);
+            var original = stream.step().get(0);
+            stream.bots.populated.add(second);
+            assertTrue(stream.step(stone(16, 64, 0)).isEmpty());
+            assertEquals(List.of(second), stream.bots.attempts);
+            stream.manager.onChunkUnloaded(first.dimension(), 0, 0);
+            stream.bots.sections = List.of(second);
+            assertTrue(stream.step().isEmpty());
+            assertEquals(List.of(second), stream.bots.attempts);
+            var replacement = stream.step().get(0);
+            assertEquals(1, replacement.getChunkX());
+            assertEquals(original.getSlotIndex(), replacement.getSlotIndex());
+            assertTrue(replacement.getGeneration() > original.getGeneration());
+            assertTrue(stream.step().isEmpty());
         }
     }
 
@@ -412,7 +540,8 @@ class SessionManagerTest {
         @Override
         public ShmSectionEntry publishChunkSectionToShm(
                 ShmSectionRing ring, int dimId, ChunkSectionKey key, boolean includeLight) {
-            if (key.sectionY() % 2 == 0) {
+            attempts.add(key);
+            if (!populated.contains(key)) {
                 return ShmSectionEntry.newBuilder()
                         .setDimId(dimId)
                         .setChunkX(key.chunkX())
@@ -422,11 +551,14 @@ class SessionManagerTest {
                         .setFlags(ShmSectionRing.FLAG_EMPTY)
                         .build();
             }
+            byte[] masks = new byte[ShmSectionRing.MASK_PLANE_BYTES];
+            byte[] states = new byte[ShmSectionRing.STATE_ID_PLANE_BYTES];
+            masks[0] = 1;
+            states[0] = 1;
             ShmSectionRing.PublishedSlot slot = ring.publishSection(
                     dimId, key.chunkX(), key.sectionY(), key.chunkZ(), 0, (short) 1,
-                    new byte[ShmSectionRing.MASK_PLANE_BYTES],
-                    new byte[ShmSectionRing.STATE_ID_PLANE_BYTES],
-                    null, null);
+                    masks, states, null, null);
+            if (slot == null) return null;
             return ShmSectionEntry.newBuilder()
                     .setDimId(dimId)
                     .setChunkX(key.chunkX())
@@ -440,7 +572,14 @@ class SessionManagerTest {
                     .build();
         }
 
-        @Override public List<BlockDeltaBatch> drainBlockDeltas(long serverTick) { return List.of(); }
+        final Set<ChunkSectionKey> populated = new HashSet<>();
+        final List<ChunkSectionKey> attempts = new ArrayList<>();
+        List<BlockDelta> deltas = List.of();
+        @Override public List<BlockDeltaBatch> drainBlockDeltas(long serverTick) {
+            if (deltas.isEmpty()) return List.of();
+            return List.of(BlockDeltaBatch.newBuilder().setDimension("minecraft:overworld")
+                    .setServerTick(serverTick).addAllDeltas(deltas).build());
+        }
         @Override public List<EntitySnapshotBatch> collectEntitySnapshots(long t, Map<Integer, ObservationProfile> p) {
             return List.of();
         }

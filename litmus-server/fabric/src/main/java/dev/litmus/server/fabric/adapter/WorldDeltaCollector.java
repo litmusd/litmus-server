@@ -280,6 +280,12 @@ public final class WorldDeltaCollector {
                     .build();
         }
 
+        // Empty descriptors above need no slot. Avoid scanning 4096 blocks on
+        // every retry when a new populated section cannot yet be allocated.
+        if (ring.freeSlotCount() == 0 && ring.getActiveSlot(dimId, key.chunkX(), key.sectionY(), key.chunkZ()) == null) {
+            return null;
+        }
+
         byte[] maskTable = semanticMaskTable();
         int nonEmpty = 0;
         int idx = 0;

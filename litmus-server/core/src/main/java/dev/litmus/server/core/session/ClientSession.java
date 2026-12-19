@@ -94,6 +94,10 @@ public final class ClientSession {
         return sentChunkSections.add(key);
     }
 
+    void evictSection(ChunkSectionKey key) {
+        sentChunkSections.remove(key);
+    }
+
     public void evictChunk(String dimension, int chunkX, int chunkZ) {
         if (sentChunkSections.isEmpty()) {
             return;
