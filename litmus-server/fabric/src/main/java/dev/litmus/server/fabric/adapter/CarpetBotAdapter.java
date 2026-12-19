@@ -219,14 +219,14 @@ public final class CarpetBotAdapter implements BotManager {
                 .build());
     }
 
-    /** Release held swim input on water exit even when no new movement frame arrives. */
+    /** Release held swim input on water or lava exit even when no new movement frame arrives. */
     public void releaseDrySwimJumps() {
         swimJumps.removeIf(id -> {
             ServerPlayer player = botsById.get(id);
             if (player == null || player.hasDisconnected()) {
                 return true;
             }
-            if (player.isInWater()) {
+            if (CarpetBridge.needsHeldJump(player)) {
                 return false;
             }
             CarpetBridge.releaseJump(player);
@@ -260,7 +260,7 @@ public final class CarpetBotAdapter implements BotManager {
         }
         CarpetBridge.applyActionPack(player, action);
         if (action.getHasMovement()) {
-            if (action.getJump() && player.isInWater()) {
+            if (action.getJump() && CarpetBridge.needsHeldJump(player)) {
                 swimJumps.add(action.getBotId());
             } else {
                 swimJumps.remove(action.getBotId());

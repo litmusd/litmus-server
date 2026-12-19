@@ -42,6 +42,10 @@ final class CarpetBridge {
         }
     }
 
+    static boolean needsHeldJump(ServerPlayer player) {
+        return player.isInWater() || player.isInLava();
+    }
+
     static void releaseJump(ServerPlayer player) {
         ((ServerPlayerInterface) player).getActionPack().start(EntityPlayerActionPack.ActionType.JUMP, null);
     }
@@ -55,9 +59,9 @@ final class CarpetBridge {
             pack.setSneaking(frame.getSneak());
             pack.setSprinting(frame.getSprint());
             if (frame.getJump()) {
-                // Carpet's one-shot jump only fires on ground. Swimming needs the
-                // held jump input even while the player's feet are unsupported.
-                pack.start(EntityPlayerActionPack.ActionType.JUMP, player.isInWater()
+                // Carpet's one-shot only fires on ground. Swimming and lava
+                // escape need held input even when the feet are unsupported.
+                pack.start(EntityPlayerActionPack.ActionType.JUMP, needsHeldJump(player)
                         ? EntityPlayerActionPack.Action.continuous()
                         : EntityPlayerActionPack.Action.once());
             } else {
