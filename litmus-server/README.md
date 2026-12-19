@@ -164,6 +164,15 @@ item does not wear out.
 Names must match `[A-Za-z0-9_]{1,16}`. A name already connected to the server is
 rejected with `ERROR_CODE_NAME_TAKEN`.
 
+### Jump input (Fabric/Carpet)
+
+`BotActionFrame` with `has_movement=true, jump=true` requests a one-shot jump
+on land and held jump in water. Carpet's one-shot jump does not lift unsupported
+swimmers. `jump=false` in a movement frame, `STOP_ALL`, or controller disconnect
+releases the held input. A look-only frame leaves it unchanged. On water exit the
+server clears just the held swim jump before processing new commands, even if the
+client sends no further movement. Land jumps and other controls are unaffected.
+
 ## Behaviour notes
 
 - Every fake player operation is marshalled onto the Minecraft server thread and

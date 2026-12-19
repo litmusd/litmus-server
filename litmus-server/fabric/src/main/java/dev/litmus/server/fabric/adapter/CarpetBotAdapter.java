@@ -32,8 +32,10 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,6 +50,7 @@ public final class CarpetBotAdapter implements BotManager {
     private final EventBridge eventBridge;
     private final boolean carpetLoaded;
 
+    private final Set<Integer> swimJumps = new HashSet<>();
     private final AtomicInteger nextBotId = new AtomicInteger(1);
     private final ConcurrentHashMap<Integer, ServerPlayer> botsById = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Integer> botIdsByUuid = new ConcurrentHashMap<>();
@@ -184,6 +187,21 @@ public final class CarpetBotAdapter implements BotManager {
         return true;
     }
 
+    /** Release held swim input on water exit even when no new movement frame arrives. */
+    public void releaseDrySwimJumps() {
+        swimJumps.removeIf(id -> {
+            ServerPlayer player = botsById.get(id);
+            if (player == null || player.hasDisconnected()) {
+                return true;
+            }
+            if (player.isInWater()) {
+                return false;
+            }
+            CarpetBridge.releaseJump(player);
+            return true;
+        });
+    }
+
     @Override
     public void applyActionFrame(BotActionFrame action) {
         if (!carpetLoaded) {
@@ -194,9 +212,17 @@ public final class CarpetBotAdapter implements BotManager {
             return;
         }
         CarpetBridge.applyActionPack(player, action);
+        if (action.getHasMovement()) {
+            if (action.getJump() && player.isInWater()) {
+                swimJumps.add(action.getBotId());
+            } else {
+                swimJumps.remove(action.getBotId());
+            }
+        }
 
         for (DiscreteAction discrete : action.getDiscreteActionsList()) {
             switch (discrete.getActionCase()) {
+                case STOP_ALL -> swimJumps.remove(action.getBotId());
                 case CLICK_CONTAINER_SLOT -> handleContainerClick(action.getBotId(), player, discrete.getClickContainerSlot());
                 case CLOSE_CONTAINER -> {
                     int containerId = player.containerMenu.containerId;

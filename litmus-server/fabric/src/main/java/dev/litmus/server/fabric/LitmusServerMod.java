@@ -26,6 +26,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("litmus-server");
 
     private static volatile WorldDeltaCollector worldDeltaCollector;
+    private CarpetBotAdapter bots;
     private volatile SessionManager sessionManager;
     private volatile UdsTransportServer udsServer;
     private volatile ShmSectionRing shmRing;
@@ -89,6 +90,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
         try {
             transport.start();
             this.shmRing = ring;
+            this.bots = botAdapter;
             this.sessionManager = manager;
             this.udsServer = transport;
         } catch (IOException e) {
@@ -105,6 +107,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
     private void onServerTickStart(MinecraftServer server) {
         SessionManager manager = this.sessionManager;
         if (manager != null) {
+            bots.releaseDrySwimJumps();
             manager.onServerTickStart();
         }
     }
@@ -122,6 +125,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
         this.udsServer = null;
         this.shmRing = null;
         this.sessionManager = null;
+        this.bots = null;
         worldDeltaCollector = null;
         if (transport != null) {
             transport.close();

@@ -42,6 +42,10 @@ final class CarpetBridge {
         }
     }
 
+    static void releaseJump(ServerPlayer player) {
+        ((ServerPlayerInterface) player).getActionPack().start(EntityPlayerActionPack.ActionType.JUMP, null);
+    }
+
     static void applyActionPack(ServerPlayer player, BotActionFrame frame) {
         EntityPlayerActionPack pack = ((ServerPlayerInterface) player).getActionPack();
 
@@ -51,7 +55,11 @@ final class CarpetBridge {
             pack.setSneaking(frame.getSneak());
             pack.setSprinting(frame.getSprint());
             if (frame.getJump()) {
-                pack.start(EntityPlayerActionPack.ActionType.JUMP, EntityPlayerActionPack.Action.once());
+                // Carpet's one-shot jump only fires on ground. Swimming needs the
+                // held jump input even while the player's feet are unsupported.
+                pack.start(EntityPlayerActionPack.ActionType.JUMP, player.isInWater()
+                        ? EntityPlayerActionPack.Action.continuous()
+                        : EntityPlayerActionPack.Action.once());
             } else {
                 pack.start(EntityPlayerActionPack.ActionType.JUMP, null);
             }
