@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,10 +27,15 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("litmus-server");
 
     private static volatile WorldDeltaCollector worldDeltaCollector;
-    private CarpetBotAdapter bots;
+    private static volatile CarpetBotAdapter bots;
     private volatile SessionManager sessionManager;
     private volatile UdsTransportServer udsServer;
     private volatile ShmSectionRing shmRing;
+
+    public static boolean stopManagedBotOnDeath(ServerPlayer player) {
+        CarpetBotAdapter adapter = bots;
+        return adapter != null && adapter.stopOnDeath(player);
+    }
 
     public static WorldDeltaCollector worldDeltaCollector() {
         return worldDeltaCollector;
@@ -90,7 +96,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
         try {
             transport.start();
             this.shmRing = ring;
-            this.bots = botAdapter;
+            bots = botAdapter;
             this.sessionManager = manager;
             this.udsServer = transport;
         } catch (IOException e) {
@@ -125,7 +131,7 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
         this.udsServer = null;
         this.shmRing = null;
         this.sessionManager = null;
-        this.bots = null;
+        bots = null;
         worldDeltaCollector = null;
         if (transport != null) {
             transport.close();

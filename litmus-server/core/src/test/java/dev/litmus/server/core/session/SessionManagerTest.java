@@ -14,7 +14,9 @@ import dev.litmus.server.protocol.v1.BlockDeltaBatch;
 import dev.litmus.server.protocol.v1.BotActionFrame;
 import dev.litmus.server.protocol.v1.BotDespawnRequest;
 import dev.litmus.server.protocol.v1.BotDespawnResponse;
+import dev.litmus.server.protocol.v1.BotEvent;
 import dev.litmus.server.protocol.v1.BotEventBatch;
+import dev.litmus.server.protocol.v1.BotEventType;
 import dev.litmus.server.protocol.v1.BotListResponse;
 import dev.litmus.server.protocol.v1.BotSpawnRequest;
 import dev.litmus.server.protocol.v1.BotSpawnResponse;
@@ -208,6 +210,36 @@ class SessionManagerTest {
                 .toList();
         assertEquals(1, tickFrames.size());
         assertEquals(11L, BotTickState.parseFrom(tickFrames.get(0).payload()).getServerTick());
+    }
+
+    @Test
+    void lifecycleStateFollowsEventEvenOffStrideAndUnderBackpressure() throws Exception {
+        FakeBotManager bots = new FakeBotManager();
+        bots.spawnCount.set(1);
+        SessionManager manager = newManager(bots);
+        RecordingSink sink = new RecordingSink();
+        ClientSession session = manager.openSession(sink);
+        manager.onFrameReceived(session, auth());
+        session.setSubscription(1, ObservationProfile.newBuilder().setTickStride(10).build());
+        sink.sent.clear();
+        sink.writable = false;
+        manager.onServerTickEnd(10); // Old sample waiting to flush.
+        long tick = 10;
+        for (var type : List.of(BotEventType.BOT_EVENT_DEATH, BotEventType.BOT_EVENT_RESPAWN)) {
+            session.updateInventoryHash(1, 123);
+            bots.event = type;
+            manager.onServerTickEnd(++tick);
+            assertEquals(0, session.lastInventoryHash(1));
+            assertEquals(2, sink.sent.size());
+            assertEquals(MessageType.BOT_EVENT_BATCH, sink.sent.get(0).type());
+            assertEquals(MessageType.BOT_TICK_STATE, sink.sent.get(1).type());
+            assertEquals(tick, BotTickState.parseFrom(sink.sent.get(1).payload()).getServerTick());
+            assertTrue(session.isSubscribed(1));
+            sink.sent.clear();
+        }
+        sink.writable = true;
+        session.onWritabilityChanged();
+        assertTrue(sink.sent.isEmpty());
     }
 
     @Test
@@ -412,6 +444,11 @@ class SessionManagerTest {
         @Override public List<EntitySnapshotBatch> collectEntitySnapshots(long t, Map<Integer, ObservationProfile> p) {
             return List.of();
         }
-        @Override public List<BotEventBatch> drainEvents(long serverTick) { return List.of(); }
+        BotEventType event;
+        @Override public List<BotEventBatch> drainEvents(long serverTick) {
+            if (event == null) return List.of();
+            return List.of(BotEventBatch.newBuilder().setBotId(1).setServerTick(serverTick)
+                    .addEvents(BotEvent.newBuilder().setType(event)).build());
+        }
     }
 }

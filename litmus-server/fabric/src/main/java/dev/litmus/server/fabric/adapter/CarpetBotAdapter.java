@@ -21,8 +21,10 @@ import dev.litmus.server.protocol.v1.DiscreteAction;
 import dev.litmus.server.protocol.v1.EntitySnapshotBatch;
 import dev.litmus.server.protocol.v1.ObservationProfile;
 import dev.litmus.server.protocol.v1.ShmSectionEntry;
+import dev.litmus.server.protocol.v1.StopAllActions;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -129,18 +131,27 @@ public final class CarpetBotAdapter implements BotManager {
                 .build();
     }
 
+    private ServerPlayer unregister(int botId) {
+        ServerPlayer player = botsById.remove(botId);
+        if (player != null) {
+            botIdsByUuid.remove(player.getUUID(), botId);
+            eventBridge.removeBotQueue(botId);
+            swimJumps.remove(botId);
+        }
+        return player;
+    }
+
     @Override
     public BotDespawnResponse despawnBot(BotDespawnRequest request) {
-        ServerPlayer player = botsById.remove(request.getBotId());
+        ServerPlayer player = unregister(request.getBotId());
         if (player == null) {
             return BotDespawnResponse.newBuilder()
                     .setBotId(request.getBotId())
                     .setRemoved(false)
                     .build();
         }
-        botIdsByUuid.remove(player.getUUID());
-        eventBridge.removeBotQueue(request.getBotId());
-        if (carpetLoaded) {
+        if (carpetLoaded && !player.hasDisconnected()) {
+            stopInputs(request.getBotId(), player);
             CarpetBridge.killFake(player, request.getReason());
         }
         return BotDespawnResponse.newBuilder()
@@ -155,8 +166,7 @@ public final class CarpetBotAdapter implements BotManager {
         for (Map.Entry<Integer, ServerPlayer> entry : botsById.entrySet()) {
             ServerPlayer p = entry.getValue();
             if (p.hasDisconnected()) {
-                botsById.remove(entry.getKey());
-                botIdsByUuid.remove(p.getUUID());
+                unregister(entry.getKey());
                 continue;
             }
             builder.addBots(BotSummary.newBuilder()
@@ -176,15 +186,28 @@ public final class CarpetBotAdapter implements BotManager {
     @Override
     public boolean hasBot(int botId) {
         ServerPlayer player = botsById.get(botId);
-        if (player == null || player.hasDisconnected()) {
-            if (player != null) {
-                botsById.remove(botId);
-                botIdsByUuid.remove(player.getUUID());
-                eventBridge.removeBotQueue(botId);
-            }
+        if (player != null && player.hasDisconnected()) {
+            unregister(botId);
             return false;
         }
+        return player != null;
+    }
+
+    /** Called immediately after vanilla death, only for the current managed instance. */
+    public boolean stopOnDeath(ServerPlayer player) {
+        Integer id = botIdsByUuid.get(player.getUUID());
+        if (id == null || botsById.get(id) != player) {
+            return false;
+        }
+        stopInputs(id, player);
         return true;
+    }
+
+    private void stopInputs(int id, ServerPlayer player) {
+        swimJumps.remove(id);
+        CarpetBridge.applyActionPack(player, BotActionFrame.newBuilder().setBotId(id).setHasMovement(true)
+                .addDiscreteActions(DiscreteAction.newBuilder().setStopAll(StopAllActions.getDefaultInstance()))
+                .build());
     }
 
     /** Release held swim input on water exit even when no new movement frame arrives. */
@@ -209,6 +232,21 @@ public final class CarpetBotAdapter implements BotManager {
         }
         ServerPlayer player = botsById.get(action.getBotId());
         if (player == null || player.hasDisconnected()) {
+            return;
+        }
+        if (action.getDiscreteActionsList().stream().anyMatch(DiscreteAction::hasRespawn)) {
+            // Never replay movement bundled with a respawn, even on a duplicate.
+            // Vanilla's request path also updates the connection's player reference.
+            if (!player.isAlive()) {
+                var connection = player.connection;
+                connection.handleClientCommand(new ServerboundClientCommandPacket(
+                        ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+                botsById.put(action.getBotId(), connection.player);
+                stopInputs(action.getBotId(), connection.player);
+            }
+            return;
+        }
+        if (!player.isAlive()) {
             return;
         }
         CarpetBridge.applyActionPack(player, action);
@@ -247,13 +285,6 @@ public final class CarpetBotAdapter implements BotManager {
                     if (!cmd.isBlank()) {
                         server.getCommands().performPrefixedCommand(
                                 player.createCommandSourceStack(), cmd);
-                    }
-                }
-                case RESPAWN -> {
-                    if (!player.isAlive()) {
-                        ServerPlayer respawned = server.getPlayerList().respawn(player, false);
-                        botsById.put(action.getBotId(), respawned);
-                        botIdsByUuid.put(respawned.getUUID(), action.getBotId());
                     }
                 }
                 default -> {
@@ -300,6 +331,9 @@ public final class CarpetBotAdapter implements BotManager {
         ServerPlayer player = botsById.get(botId);
         if (player == null || player.hasDisconnected()) {
             return null;
+        }
+        if (!player.isAlive()) {
+            profile = profile.toBuilder().setIncludeInventory(false).setIncludeRaycast(false).build();
         }
         return PlayerStateCollector.collect(botId, player, profile, serverTick, lastInventoryHash);
     }

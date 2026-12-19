@@ -16,6 +16,7 @@ import dev.litmus.server.protocol.v1.BotActionFrame;
 import dev.litmus.server.protocol.v1.BotDespawnRequest;
 import dev.litmus.server.protocol.v1.BotDespawnResponse;
 import dev.litmus.server.protocol.v1.BotEventBatch;
+import dev.litmus.server.protocol.v1.BotEventType;
 import dev.litmus.server.protocol.v1.BotListResponse;
 import dev.litmus.server.protocol.v1.BotSpawnRequest;
 import dev.litmus.server.protocol.v1.BotSpawnResponse;
@@ -39,6 +40,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -326,9 +328,19 @@ public final class SessionManager {
                 continue;
             }
 
-            // 1. Events for subscribed bots
+            // 1. Lifecycle events need a matching observation even off stride. A
+            // respawn starts a new inventory baseline, even if its hash is unchanged.
+            var lifecycle = new HashSet<Integer>();
             for (BotEventBatch batch : eventBatches) {
                 if (session.isSubscribed(batch.getBotId())) {
+                    for (var event : batch.getEventsList()) {
+                        if (event.getType() == BotEventType.BOT_EVENT_DEATH
+                                || event.getType() == BotEventType.BOT_EVENT_RESPAWN) {
+                            lifecycle.add(batch.getBotId());
+                            session.updateInventoryHash(batch.getBotId(), 0);
+                            break;
+                        }
+                    }
                     session.sendReliable(Frame.push(MessageType.BOT_EVENT_BATCH, serverTick, batch.toByteArray()));
                 }
             }
@@ -416,7 +428,8 @@ public final class SessionManager {
                     session.removeSubscription(botId);
                     continue;
                 }
-                if (serverTick % profile.getTickStride() != 0) {
+                boolean transition = lifecycle.contains(botId);
+                if (!transition && serverTick % profile.getTickStride() != 0) {
                     continue;
                 }
                 long lastInvHash = session.lastInventoryHash(botId);
@@ -425,9 +438,12 @@ public final class SessionManager {
                     if (state.hasInventory()) {
                         session.updateInventoryHash(botId, state.getInventoryHash());
                     }
-                    session.sendBestEffortTickState(
-                            botId,
-                            Frame.push(MessageType.BOT_TICK_STATE, serverTick, state.toByteArray()));
+                    Frame frame = Frame.push(MessageType.BOT_TICK_STATE, serverTick, state.toByteArray());
+                    if (transition) {
+                        session.sendLifecycleState(botId, frame);
+                    } else {
+                        session.sendBestEffortTickState(botId, frame);
+                    }
                 }
             }
 

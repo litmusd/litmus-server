@@ -4,7 +4,8 @@
   "package": "dev.litmus.server.fabric.mixin",
   "compatibilityLevel": "JAVA_17",
   "server": [
-    "ServerLevelDeltaMixin"
+    "ServerLevelDeltaMixin",
+    "ManagedFakeDeathMixin"
   ],
   "injectors": {
     "defaultRequire": 1

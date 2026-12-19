@@ -129,6 +129,12 @@ public final class ClientSession {
         sink.writeAndFlush(frame, supportsLz4);
     }
 
+    /** Don't let a pending pre-transition sample replace the death/respawn observation. */
+    public void sendLifecycleState(int botId, Frame frame) {
+        coalescedTickStates.remove(botId);
+        sendReliable(frame);
+    }
+
     /**
      * Sends high-frequency {@code BOT_TICK_STATE}. If the socket is saturated, coalesces by {@code botId}
      * so the caller always receives the newest tick rather than queuing stale frames.
