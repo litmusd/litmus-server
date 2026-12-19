@@ -5,7 +5,8 @@
   "compatibilityLevel": "JAVA_17",
   "server": [
     "ServerLevelDeltaMixin",
-    "ManagedFakeDeathMixin"
+    "ManagedFakeDeathMixin",
+    "ManagedFakeTickMixin"
   ],
   "injectors": {
     "defaultRequire": 1

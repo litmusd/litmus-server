@@ -32,6 +32,11 @@ public final class LitmusServerMod implements DedicatedServerModInitializer {
     private volatile UdsTransportServer udsServer;
     private volatile ShmSectionRing shmRing;
 
+    public static boolean isManagedBot(ServerPlayer player) {
+        CarpetBotAdapter adapter = bots;
+        return adapter != null && adapter.manages(player);
+    }
+
     public static boolean stopManagedBotOnDeath(ServerPlayer player) {
         CarpetBotAdapter adapter = bots;
         return adapter != null && adapter.stopOnDeath(player);

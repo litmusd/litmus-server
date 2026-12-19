@@ -193,10 +193,19 @@ public final class CarpetBotAdapter implements BotManager {
         return player != null;
     }
 
+    private Integer managedId(ServerPlayer player) {
+        Integer id = botIdsByUuid.get(player.getUUID());
+        return id != null && botsById.get(id) == player ? id : null;
+    }
+
+    public boolean manages(ServerPlayer player) {
+        return managedId(player) != null;
+    }
+
     /** Called immediately after vanilla death, only for the current managed instance. */
     public boolean stopOnDeath(ServerPlayer player) {
-        Integer id = botIdsByUuid.get(player.getUUID());
-        if (id == null || botsById.get(id) != player) {
+        Integer id = managedId(player);
+        if (id == null) {
             return false;
         }
         stopInputs(id, player);
