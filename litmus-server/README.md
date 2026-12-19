@@ -5,8 +5,10 @@ control protocol over a **Unix domain socket** and, optionally, **TCP**, and dri
 [Carpet](https://github.com/gnembon/fabric-carpet) fake players on behalf of external
 engines.
 
-v1 scope: authentication, fake player spawn/remove/list. World streaming and 20 Hz
-action frames are not implemented yet.
+**Current session policy:** one authenticated IPC connection controls all Litmus bots.
+Stop `litmus-engine` before connecting `vision_preview` or another control tool.
+There is no observer mode. The older client and wire examples below predate the
+current UDS protocol; see the shared `litmus/server/v1/server.proto` for messages.
 
 ## Building and testing
 
@@ -147,13 +149,17 @@ item does not wear out.
 
 ### Session rules
 
-1. The first frame **must** be `CLIENT_HELLO`, within the handshake timeout (5 s).
-2. A bad token gets `SERVER_HELLO{ok=false, error=ERROR_CODE_UNAUTHORIZED}` and the
-   connection is closed before any command runs.
-3. Commands run only after a successful handshake. A client that sends a command
-   first, or repeats the handshake, is disconnected.
-4. Command failures are reported in the response's `error` field; the connection
-   stays open.
+1. Send `AUTH_REQ` within five seconds. The first valid login gets `AUTH_OK` and
+   controls **all** registered bots. Opening a socket alone does not reserve control.
+2. A bad token gets error `403`. Another valid login while the controller is
+   connected gets error `409` and the new connection closes. Neither affects the
+   controller. Observation profiles select which updates to receive, not ownership.
+3. When the controller disconnects, the server discards its queued commands. At
+   the next server tick it clears movement and Carpet actions on every registered
+   bot, including unsubscribed ones, before dispatching replacement commands.
+   Bots remain spawned; releasing inputs does not cancel physical momentum.
+4. A replacement logs in and sets new observation profiles. If a reconnect races
+   the old socket's close notification, retry `409` after a short delay.
 
 Names must match `[A-Za-z0-9_]{1,16}`. A name already connected to the server is
 rejected with `ERROR_CODE_NAME_TAKEN`.

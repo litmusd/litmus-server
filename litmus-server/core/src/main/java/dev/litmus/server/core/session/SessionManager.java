@@ -21,6 +21,7 @@ import dev.litmus.server.protocol.v1.BotSpawnRequest;
 import dev.litmus.server.protocol.v1.BotSpawnResponse;
 import dev.litmus.server.protocol.v1.BotTickState;
 import dev.litmus.server.protocol.v1.ChunkSectionData;
+import dev.litmus.server.protocol.v1.DiscreteAction;
 import dev.litmus.server.protocol.v1.EntitySnapshotBatch;
 import dev.litmus.server.protocol.v1.ErrorPayload;
 import dev.litmus.server.protocol.v1.ObservationProfile;
@@ -30,21 +31,21 @@ import dev.litmus.server.protocol.v1.SetObservationProfileRequest;
 import dev.litmus.server.protocol.v1.SetObservationProfileResponse;
 import dev.litmus.server.protocol.v1.ShmSectionBatch;
 import dev.litmus.server.protocol.v1.ShmSectionEntry;
+import dev.litmus.server.protocol.v1.StopAllActions;
 import dev.litmus.server.protocol.v1.TickControlRequest;
 import dev.litmus.server.protocol.v1.TickControlResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Coordinates client sessions, handshake authentication, lock-free inbound command queuing,
- * and tick-aligned observation streaming.
+ * Coordinates one authenticated controller for all bots and tick-aligned observation streaming.
  */
 public final class SessionManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(SessionManager.class);
@@ -58,7 +59,10 @@ public final class SessionManager {
 
     private final AtomicLong nextSessionId = new AtomicLong(1);
     private final ConcurrentHashMap<Long, ClientSession> sessions = new ConcurrentHashMap<>();
-    private final ConcurrentLinkedQueue<InboundCommand> inboundQueue = new ConcurrentLinkedQueue<>();
+    // Guarded by this. Never hold the monitor across transport writes or bot calls.
+    private final ArrayDeque<InboundCommand> inboundQueue = new ArrayDeque<>();
+    private ClientSession controller;
+    private boolean stopPending;
     private long lastServerTick = 0L;
 
     public SessionManager(
@@ -90,8 +94,26 @@ public final class SessionManager {
     }
 
     public void closeSession(ClientSession session) {
-        sessions.remove(session.sessionId());
+        synchronized (this) {
+            sessions.remove(session.sessionId());
+            if (controller == session) {
+                controller = null;
+                inboundQueue.clear();
+                stopPending = true;
+            }
+        }
         session.close();
+    }
+
+    private synchronized boolean claimController(ClientSession session, AuthRequest req, boolean useShm) {
+        if (controller != null || !session.isOpen() || !sessions.containsKey(session.sessionId())) {
+            return false;
+        }
+        if (!session.markAuthenticated(req.getSupportsLz4(), useShm, req.getClientName())) {
+            return false;
+        }
+        controller = session;
+        return true;
     }
 
     public Collection<ClientSession> sessions() {
@@ -110,7 +132,11 @@ public final class SessionManager {
             sendError(session, frame.seqId(), 409, "Session already authenticated");
             return;
         }
-        inboundQueue.add(new InboundCommand(session, frame));
+        synchronized (this) {
+            if (controller == session) {
+                inboundQueue.add(new InboundCommand(session, frame));
+            }
+        }
     }
 
     private void handleUnauthenticatedFrame(ClientSession session, Frame frame) {
@@ -132,8 +158,9 @@ public final class SessionManager {
                 return;
             }
             boolean useShm = req.getSupportsShm() && shmRing != null;
-            if (!session.markAuthenticated(req.getSupportsLz4(), useShm, req.getClientName())) {
-                sendError(session, frame.seqId(), 409, "Duplicate authentication");
+            if (!claimController(session, req, useShm)) {
+                sendError(session, frame.seqId(), 409, "Another controller is already connected");
+                closeSession(session);
                 return;
             }
 
@@ -163,20 +190,44 @@ public final class SessionManager {
         }
     }
 
-    /**
-     * Drains bounded inbound commands at the start of the Minecraft server tick.
-     * Must run on the server main thread.
-     */
+    /** Runs on the Minecraft thread. A reconnect may already have queued new commands. */
     public void onServerTickStart() {
-        int processed = 0;
-        InboundCommand cmd;
-        while (processed < config.maxCommandsPerTick() && (cmd = inboundQueue.poll()) != null) {
-            processed++;
-            ClientSession session = cmd.session();
-            if (!session.isOpen()) {
-                continue;
+        boolean stop;
+        synchronized (this) {
+            stop = stopPending;
+            stopPending = false;
+        }
+        if (stop) {
+            stopAllBots();
+        }
+        for (int i = 0; i < config.maxCommandsPerTick(); i++) {
+            InboundCommand cmd;
+            synchronized (this) {
+                // If the controller changed mid-tick, stop before the next command, not after it.
+                if (stopPending) {
+                    break;
+                }
+                cmd = inboundQueue.poll();
             }
-            dispatchOnServerThread(session, cmd.frame());
+            if (cmd == null) {
+                break;
+            }
+            if (cmd.session().isOpen()) {
+                dispatchOnServerThread(cmd.session(), cmd.frame());
+            }
+        }
+    }
+
+    private void stopAllBots() {
+        // Subscriptions select observations, not ownership. Include unsubscribed bots too.
+        var stop = BotActionFrame.newBuilder().setHasMovement(true)
+                .addDiscreteActions(DiscreteAction.newBuilder().setStopAll(StopAllActions.getDefaultInstance()));
+        for (var bot : botManager.listBots().getBotsList()) {
+            try {
+                botManager.applyActionFrame(stop.setBotId(bot.getBotId()).build());
+            } catch (RuntimeException e) {
+                LOGGER.warn("Failed to release controls for bot {}", bot.getBotId(), e);
+            }
         }
     }
 
@@ -436,7 +487,7 @@ public final class SessionManager {
         Frame shutdownFrame = Frame.push(MessageType.SERVER_SHUTDOWN, 0L, payload);
         for (ClientSession session : sessions.values()) {
             session.sendReliable(shutdownFrame);
-            session.close();
+            closeSession(session);
         }
         sessions.clear();
     }

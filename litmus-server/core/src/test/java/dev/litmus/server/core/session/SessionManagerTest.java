@@ -18,9 +18,11 @@ import dev.litmus.server.protocol.v1.BotEventBatch;
 import dev.litmus.server.protocol.v1.BotListResponse;
 import dev.litmus.server.protocol.v1.BotSpawnRequest;
 import dev.litmus.server.protocol.v1.BotSpawnResponse;
+import dev.litmus.server.protocol.v1.BotSummary;
 import dev.litmus.server.protocol.v1.BotTickState;
 import dev.litmus.server.protocol.v1.ChunkSectionData;
 import dev.litmus.server.protocol.v1.EntitySnapshotBatch;
+import dev.litmus.server.protocol.v1.ErrorPayload;
 import dev.litmus.server.protocol.v1.ObservationProfile;
 import dev.litmus.server.protocol.v1.PaletteSync;
 import dev.litmus.server.protocol.v1.ShmSectionBatch;
@@ -34,6 +36,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,6 +57,109 @@ class SessionManagerTest {
         assertFalse(session.isAuthenticated());
         assertFalse(sink.open);
         assertEquals(MessageType.ERROR, sink.sent.get(0).type());
+    }
+
+    private static Frame auth() {
+        return Frame.request(MessageType.AUTH_REQ, 12L, AuthRequest.newBuilder()
+                .setProtocolVersion(Frame.PROTOCOL_VERSION).setToken("test-token").build().toByteArray());
+    }
+
+    private static Frame move(int id) {
+        return Frame.request(MessageType.BOT_ACTION_FRAME, 13L, BotActionFrame.newBuilder()
+                .setBotId(id).setHasMovement(true).setForward(1).build().toByteArray());
+    }
+
+    @Test
+    void onlyOneConcurrentLoginCanControlBots() throws Exception {
+        FakeBotManager bots = new FakeBotManager();
+        bots.spawnCount.set(1);
+        SessionManager manager = newManager(bots);
+        RecordingSink a = new RecordingSink();
+        RecordingSink b = new RecordingSink();
+        ClientSession first = manager.openSession(a);
+        ClientSession second = manager.openSession(b);
+        var start = new CountDownLatch(1);
+        var other = CompletableFuture.runAsync(() -> {
+            start.countDown();
+            manager.onFrameReceived(second, auth());
+        });
+        start.await();
+        manager.onFrameReceived(first, auth());
+        other.join();
+        assertTrue(first.isAuthenticated() ^ second.isAuthenticated());
+        var rejected = first.isAuthenticated() ? b : a;
+        assertFalse(rejected.open);
+        assertEquals(1, rejected.sent.size());
+        Frame conflict = rejected.sent.get(0);
+        assertTrue(conflict.isError());
+        assertEquals(12L, conflict.seqId());
+        assertEquals(409, ErrorPayload.parseFrom(conflict.payload()).getCode());
+        assertEquals(1, manager.sessions().size());
+        manager.onFrameReceived(first.isAuthenticated() ? first : second, move(1));
+        manager.onServerTickStart();
+        assertEquals(1, bots.actions.size());
+        assertEquals(1f, bots.actions.get(0).getForward());
+    }
+
+    @Test
+    void disconnectWithoutReplacementStopsExactlyOnceOnNextTick() {
+        FakeBotManager bots = new FakeBotManager();
+        bots.spawnCount.set(1);
+        SessionManager manager = newManager(bots);
+        ClientSession owner = manager.openSession(new RecordingSink());
+        manager.onFrameReceived(owner, auth());
+        manager.onFrameReceived(owner, move(1));
+        manager.onServerTickStart();
+        manager.closeSession(owner);
+        manager.closeSession(owner);
+        assertEquals(1, bots.actions.size());
+        manager.onServerTickStart();
+        assertEquals(2, bots.actions.size());
+        assertTrue(bots.actions.get(1).getDiscreteActions(0).hasStopAll());
+        manager.onServerTickStart();
+        assertEquals(2, bots.actions.size());
+    }
+
+    @Test
+    void disconnectStopsEveryBotBeforeReplacementEvenWithBacklog() {
+        FakeBotManager bots = new FakeBotManager();
+        bots.spawnCount.set(2); // Already present, neither has an observation subscription.
+        SessionManager manager = newManager(bots);
+        ClientSession idle = manager.openSession(new RecordingSink());
+        ClientSession owner = manager.openSession(new RecordingSink());
+        manager.onFrameReceived(owner, auth());
+        manager.onFrameReceived(owner, move(1));
+        manager.onFrameReceived(owner, move(2));
+        manager.closeSession(idle);
+        manager.onServerTickStart();
+        assertEquals(2, bots.actions.size());
+        bots.actions.clear();
+
+        for (int i = 0; i < 200; i++) {
+            manager.onFrameReceived(owner, move(1));
+        }
+        manager.closeSession(owner);
+        assertTrue(bots.actions.isEmpty()); // No Minecraft calls on the transport thread.
+        ClientSession next = manager.openSession(new RecordingSink());
+        manager.onFrameReceived(next, auth());
+        manager.onFrameReceived(next, move(2));
+        manager.onFrameReceived(owner, move(1));
+        manager.closeSession(owner); // A late close cannot release the new controller.
+        manager.onServerTickStart();
+        manager.onServerTickStart();
+        assertEquals(3, bots.actions.size());
+        for (int i = 0; i < 2; i++) {
+            var stop = bots.actions.get(i);
+            assertEquals(i + 1, stop.getBotId());
+            assertTrue(stop.getHasMovement());
+            assertEquals(0f, stop.getForward());
+            assertEquals(0f, stop.getStrafe());
+            assertFalse(stop.getSneak() || stop.getSprint() || stop.getJump());
+            assertTrue(stop.getDiscreteActions(0).hasStopAll());
+        }
+        assertEquals(2, bots.actions.get(2).getBotId());
+        assertEquals(1f, bots.actions.get(2).getForward());
+        assertEquals(2, bots.listBots().getBotsCount());
     }
 
     @Test
@@ -243,9 +350,17 @@ class SessionManagerTest {
             return BotDespawnResponse.newBuilder().setBotId(request.getBotId()).setRemoved(true).build();
         }
 
-        @Override public BotListResponse listBots() { return BotListResponse.getDefaultInstance(); }
+        final List<BotActionFrame> actions = new ArrayList<>();
+
+        @Override public BotListResponse listBots() {
+            var list = BotListResponse.newBuilder();
+            for (int id = 1; id <= spawnCount.get(); id++) {
+                list.addBots(BotSummary.newBuilder().setBotId(id));
+            }
+            return list.build();
+        }
         @Override public boolean hasBot(int botId) { return botId <= spawnCount.get(); }
-        @Override public void applyActionFrame(BotActionFrame action) {}
+        @Override public void applyActionFrame(BotActionFrame action) { actions.add(action); }
 
         @Override
         public BotTickState collectBotState(int botId, ObservationProfile profile, long serverTick, long lastInvHash) {
