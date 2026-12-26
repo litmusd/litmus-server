@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import socket
 import struct
@@ -47,53 +48,21 @@ MSG_ENTITY_SNAPSHOT = 0x0034
 MSG_BOT_EVENT_BATCH = 0x0035
 
 
-def resolve_proto_root() -> Path:
-    """Locates the litmus-proto root directory."""
-    explicit = os.environ.get("LITMUS_PROTO_DIR", "").strip()
-    if explicit:
-        candidates = [Path(explicit).expanduser().resolve()]
-    else:
-        repo_root = Path(__file__).resolve().parents[2]
-        candidates = [
-            repo_root / "litmus-server" / "proto",
-            repo_root.parent / "litmus-proto",
-        ]
-
-    for candidate in candidates:
-        if (candidate / "litmus" / "server" / "v1" / "server.proto").is_file():
-            return candidate
-
-    checked = ", ".join(str(c) for c in candidates)
-    raise FileNotFoundError(
-        f"Could not find litmus/server/v1/server.proto. Checked: {checked}. "
-        "Clone litmus-proto next to mods, mount it at litmus-server/proto, or set LITMUS_PROTO_DIR."
-    )
-
-
 def load_proto_module():
-    """Compiles server.proto into a temp cache if needed and returns server_pb2."""
-    proto_root = resolve_proto_root()
-    proto_file = proto_root / "litmus" / "server" / "v1" / "server.proto"
+    """Use the server contract from this checkout, never another client's cache."""
+    from grpc_tools import protoc
 
-    out_dir = Path(tempfile.gettempdir()) / "litmus_ctl_proto"
-    pb_file = out_dir / "litmus" / "server" / "v1" / "server_pb2.py"
-    if not pb_file.exists() or proto_file.stat().st_mtime > pb_file.stat().st_mtime:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        from grpc_tools import protoc
-
-        rc = protoc.main([
-            "protoc",
-            f"-I{proto_root}",
-            f"--python_out={out_dir}",
-            str(proto_file),
-        ])
-        if rc != 0:
-            raise RuntimeError(f"protoc failed with exit code {rc}")
-
-    sys.path.insert(0, str(out_dir))
-    from litmus.server.v1 import server_pb2
-
-    return server_pb2
+    root = Path(__file__).resolve().parents[2] / "proto"
+    schema = root / "litmus/server/v1/server.proto"
+    with tempfile.TemporaryDirectory() as out:
+        rc = protoc.main(["protoc", f"-I{root}", f"--python_out={out}", str(schema)])
+        if rc:
+            raise RuntimeError(f"protoc failed for {schema} with exit code {rc}")
+        sys.path.insert(0, out)
+        try:
+            return importlib.import_module("litmus.server.v1.server_pb2")
+        finally:
+            sys.path.pop(0)
 
 
 class LitmusClient:
@@ -134,7 +103,7 @@ class LitmusClient:
             payload = lz4.block.decompress(payload[4:], uncompressed_size=uncompressed_len)
         return msg_type, flags, seq_id, payload
 
-    def authenticate(self, token: str, client_name: str = "litmus-ctl") -> tuple[object, object]:
+    def authenticate(self, token: str, client_name: str = "litmus-ctl"):
         seq = self.send(
             MSG_AUTH_REQ,
             self.pb.AuthRequest(

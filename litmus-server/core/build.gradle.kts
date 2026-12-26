@@ -20,31 +20,9 @@ dependencies {
     testImplementation(libs.netty.all)
 }
 
-val explicitProtoDir = providers.gradleProperty("litmusProtoDir")
-    .orElse(providers.environmentVariable("LITMUS_PROTO_DIR"))
-    .orNull
-    ?.takeIf { it.isNotBlank() }
-
-val protoCandidates = buildList {
-    if (explicitProtoDir != null) {
-        add(file(explicitProtoDir))
-    } else {
-        add(rootProject.file("proto"))
-        add(rootProject.file("../litmus-proto"))
-    }
-}
-
-val litmusProtoDir = protoCandidates.firstOrNull {
-    it.resolve("litmus/server/v1/server.proto").isFile
-} ?: throw GradleException(
-    "Could not locate litmus-proto schema (litmus/server/v1/server.proto). " +
-        "Checked: ${protoCandidates.joinToString { it.absolutePath }}. " +
-        "Initialize the proto submodule (git submodule update --init), clone litmus-proto next to mods, or set -PlitmusProtoDir / LITMUS_PROTO_DIR."
-)
-
 sourceSets.main {
     proto {
-        srcDir(litmusProtoDir)
+        srcDir(rootProject.file("proto"))
     }
 }
 
