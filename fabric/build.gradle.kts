@@ -30,11 +30,6 @@ dependencies {
     modRuntimeOnly(libs.carpet)
 }
 
-sourceSets.main {
-    java.srcDir(rootProject.file("litmus-server/fabric/src/main/java"))
-    resources.srcDir(rootProject.file("litmus-server/fabric/src/main/resources"))
-}
-
 loom {
     serverOnlyMinecraftJar()
 }

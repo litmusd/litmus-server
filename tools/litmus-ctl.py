@@ -52,7 +52,7 @@ def load_proto_module():
     """Use the server contract from this checkout, never another client's cache."""
     from grpc_tools import protoc
 
-    root = Path(__file__).resolve().parents[2] / "proto"
+    root = Path(__file__).resolve().parents[1] / "proto"
     schema = root / "litmus/server/v1/server.proto"
     with tempfile.TemporaryDirectory() as out:
         rc = protoc.main(["protoc", f"-I{root}", f"--python_out={out}", str(schema)])
