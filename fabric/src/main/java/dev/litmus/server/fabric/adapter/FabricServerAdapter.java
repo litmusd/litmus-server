@@ -17,7 +17,8 @@ import java.util.List;
  * Fabric implementation of {@link ServerAdapter}.
  */
 public final class FabricServerAdapter implements ServerAdapter {
-    private static final String SERVER_VERSION = "litmus-server/0.1.0";
+    private static final String SERVER_VERSION = "litmus-server/" + FabricLoader.getInstance()
+            .getModContainer("litmus-server").orElseThrow().getMetadata().getVersion().getFriendlyString();
 
     private final MinecraftServer server;
     private final WorldDeltaCollector worldDeltaCollector;
