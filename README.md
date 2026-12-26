@@ -28,6 +28,16 @@ uv run --python 3.12 --locked tools/litmus-ctl.py despawn 1
 
 A disconnect releases controls but leaves players spawned. New connections do not inherit subscriptions. There is no TCP listener or observer mode.
 
+## Write your own client
+
+Read the [wire guide](docs/protocol.md) and optional [shared-memory layout](docs/shared-memory.md). To try the standalone [list example](examples/list_bots.py) with `protoc` 33.5 on PATH, run from the repository root:
+
+```sh
+out=$(mktemp -d)
+protoc -I proto --python_out="$out" litmus/server/v1/server.proto
+PYTHONPATH="$out" uv run --python 3.12 --with 'protobuf>=6.33.5' examples/list_bots.py
+```
+
 ## Configuration and development
 
 - Socket defaults to `litmus.sock` in the server directory. Only use trusted local clients.

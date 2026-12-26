@@ -25,6 +25,19 @@ jobs:
       - name: Build and test the bridge
         run: ./gradlew check build --no-daemon
 
+      - uses: astral-sh/setup-uv@v6
+      - name: Check Python CLI and local schema
+        run: |
+          uv run --python 3.12 --locked tools/litmus-ctl.py --help
+          uv export --script tools/litmus-ctl.py --locked -o requirements.txt
+          uv venv --python 3.12
+          uv pip sync requirements.txt
+          .venv/bin/python - <<'PY'
+          import runpy
+          cli = runpy.run_path('tools/litmus-ctl.py')
+          assert cli['load_proto_module']().BotListRequest() is not None
+          PY
+
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@v4

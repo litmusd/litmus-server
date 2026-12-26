@@ -17,6 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FrameCodecTest {
     @Test
+    void matchesPublicListRequestFixture() {
+        Frame list = Frame.request(MessageType.BOT_LIST, 42L, new byte[0]);
+        assertArrayEquals(new byte[] {0, 0, 0, 0, 0x12, 0, 0, 1, 42, 0, 0, 0},
+                FrameCodec.encodeToBytes(list, false));
+    }
+
+    @Test
     void roundtripsSmallUncompressedFrame() throws Exception {
         byte[] payload = "hello-litmus".getBytes(StandardCharsets.UTF_8);
         Frame original = Frame.request(MessageType.BOT_SPAWN, 42L, payload);
