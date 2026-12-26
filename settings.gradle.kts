@@ -8,9 +8,5 @@ pluginManagement {
     }
 }
 
-rootProject.name = "litmus-mods"
-
-include(
-    "litmus-server:core",
-    "litmus-server:fabric"
-)
+rootProject.name = "litmus-server"
+include("core", "fabric")

@@ -19,8 +19,8 @@ dependencies {
     modImplementation(libs.fabric.loader)
     modImplementation(libs.fabric.api)
 
-    implementation(project(":litmus-server:core"))
-    include(project(":litmus-server:core"))
+    implementation(project(":core"))
+    include(project(":core"))
     include(libs.protobuf.java)
     include(libs.lz4.java)
 
@@ -28,6 +28,11 @@ dependencies {
     modCompileOnly(libs.carpet)
     // Development runtime only, so `runServer` can actually spawn fake players.
     modRuntimeOnly(libs.carpet)
+}
+
+sourceSets.main {
+    java.srcDir(rootProject.file("litmus-server/fabric/src/main/java"))
+    resources.srcDir(rootProject.file("litmus-server/fabric/src/main/resources"))
 }
 
 loom {

@@ -20,7 +20,9 @@ dependencies {
     testImplementation(libs.netty.all)
 }
 
+sourceSets.test { java.srcDir(rootProject.file("litmus-server/core/src/test/java")) }
 sourceSets.main {
+    java.srcDir(rootProject.file("litmus-server/core/src/main/java"))
     proto {
         srcDir(rootProject.file("proto"))
     }
