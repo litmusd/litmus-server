@@ -49,3 +49,9 @@ tasks.processResources {
         expand(props)
     }
 }
+
+tasks.jar {
+    from(rootProject.file("LICENSE")) {
+        rename { "${it}_${base.archivesName.get()}" }
+    }
+}

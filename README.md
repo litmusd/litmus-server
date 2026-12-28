@@ -45,3 +45,7 @@ PYTHONPATH="$out" uv run --python 3.12 --with 'protobuf>=6.33.5' examples/list_b
 - `LITMUS_SHM_SLOTS`: power of two, default 16384 (~257 MiB plus header); keep the arena below 2 GiB. `LITMUS_MAX_CHUNK_EXTRACTIONS_PER_TICK`: positive integer, default 256.
 - [Server v1 messages](proto/litmus/server/v1/server.proto) are authoritative here. Keep changes additive, reserve removed names and numbers, and version incompatible changes separately. Consumers pin a copy; publishing a server release does not update them.
 - `core/` is plain Java; `fabric/` implements its platform interfaces. Versions live in `gradle/libs.versions.toml`. Release tags use `vMAJOR.MINOR.PATCH` with an optional prerelease suffix.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-only)](LICENSE).
